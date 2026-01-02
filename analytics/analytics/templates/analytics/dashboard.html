@@ -1,0 +1,197 @@
+<!-- analytics/templates/analytics/dashboard.html -->
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Аналитика IT-вакансий</title>
+    <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+    <style>
+        .dashboard-container { padding: 20px; max-width: 1400px; margin: 0 auto; }
+        .chart-row { display: flex; flex-wrap: wrap; gap: 20px; margin-bottom: 30px; }
+        .chart-card { flex: 1; min-width: 400px; background: white; border-radius: 10px;
+                     padding: 20px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+        .chart-title { margin-top: 0; color: #333; border-bottom: 2px solid #4CAF50;
+                      padding-bottom: 10px; }
+        .chart-container { height: 300px; }
+        .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+                     gap: 15px; margin-bottom: 30px; }
+        .stat-card { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+                    color: white; padding: 20px; border-radius: 10px; text-align: center; }
+        .stat-value { font-size: 2em; font-weight: bold; margin: 10px 0; }
+        .stat-label { font-size: 0.9em; opacity: 0.9; }
+        .loading { text-align: center; padding: 50px; color: #666; }
+    </style>
+</head>
+<body>
+    <div class="dashboard-container">
+        <h1>📊 Аналитика IT-рынка</h1>
+
+        <!-- Статистика -->
+        <div class="stats-grid">
+            <div class="stat-card">
+                <div class="stat-label">Всего вакансий</div>
+                <div class="stat-value" id="totalVacancies">0</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">Средняя зарплата</div>
+                <div class="stat-value" id="avgSalary">0 ₽</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">Популярных навыков</div>
+                <div class="stat-value" id="totalSkills">0</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">Городов</div>
+                <div class="stat-value" id="totalCities">0</div>
+            </div>
+        </div>
+
+        <!-- Графики -->
+        <div class="chart-row">
+            <div class="chart-card">
+                <h3 class="chart-title">🔥 Топ навыков</h3>
+                <div class="chart-container" id="skillsChart">
+                    <div class="loading">Загрузка данных...</div>
+                </div>
+            </div>
+
+            <div class="chart-card">
+                <h3 class="chart-title">💰 Динамика зарплат</h3>
+                <div class="chart-container" id="salaryChart">
+                    <div class="loading">Загрузка данных...</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="chart-row">
+            <div class="chart-card">
+                <h3 class="chart-title">📈 Распределение по опыту</h3>
+                <div class="chart-container" id="experienceChart">
+                    <div class="loading">Загрузка данных...</div>
+                </div>
+            </div>
+
+            <div class="chart-card">
+                <h3 class="chart-title">🌍 География вакансий</h3>
+                <div class="chart-container" id="geographyChart">
+                    <div class="loading">Загрузка данных...</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Функция загрузки данных
+        async function loadChartData() {
+            try {
+                // Показать индикатор загрузки
+                document.querySelectorAll('.loading').forEach(el => {
+                    el.textContent = 'Загрузка данных...';
+                });
+
+                // Загрузка данных
+                const [skillsRes, salaryRes, expRes, geoRes, statsRes] = await Promise.all([
+                    fetch('/analytics/api/skills/'),
+                    fetch('/analytics/api/salary-trends/'),
+                    fetch('/analytics/api/experience/'),
+                    fetch('/analytics/api/geography/'),
+                    fetch('/analytics/api/stats/')
+                ]);
+
+                const skillsData = await skillsRes.json();
+                const salaryData = await salaryRes.json();
+                const expData = await expRes.json();
+                const geoData = await geoRes.json();
+                const stats = await statsRes.json();
+
+                // Обновление статистики
+                document.getElementById('totalVacancies').textContent = stats.total_vacancies;
+                document.getElementById('avgSalary').textContent =
+                    Math.round(stats.avg_salary).toLocaleString('ru-RU') + ' ₽';
+                document.getElementById('totalSkills').textContent = stats.total_skills;
+                document.getElementById('totalCities').textContent = stats.total_cities;
+
+                // Отрисовка графиков
+                renderSkillsChart(skillsData);
+                renderSalaryChart(salaryData);
+                renderExperienceChart(expData);
+                renderGeographyChart(geoData);
+
+            } catch (error) {
+                console.error('Ошибка загрузки данных:', error);
+                document.querySelectorAll('.loading').forEach(el => {
+                    el.textContent = 'Ошибка загрузки данных. Проверьте подключение.';
+                });
+            }
+        }
+
+        // Функции отрисовки графиков
+        function renderSkillsChart(data) {
+            const trace = {
+                labels: data.labels,
+                values: data.values,
+                type: 'pie',
+                hole: .4,
+                marker: {colors: ['#FF6384', '#36A2EB', '#FFCE56', '#4BC0C0',
+                                 '#9966FF', '#FF9F40', '#8AC926', '#1982C4',
+                                 '#6A4C93', '#F15BB5']}
+            };
+
+            Plotly.newPlot('skillsChart', [trace], {
+                height: 300,
+                showlegend: true,
+                legend: {orientation: 'h', y: -0.1}
+            });
+        }
+
+        function renderSalaryChart(data) {
+            const trace = {
+                x: data.months,
+                y: data.avg_salaries,
+                type: 'scatter',
+                mode: 'lines+markers',
+                line: {color: '#36A2EB', width: 3},
+                marker: {size: 8}
+            };
+
+            Plotly.newPlot('salaryChart', [trace], {
+                height: 300,
+                xaxis: {title: 'Месяц'},
+                yaxis: {title: 'Зарплата, руб.'}
+            });
+        }
+
+        function renderExperienceChart(data) {
+            const trace = {
+                x: data.levels,
+                y: data.counts,
+                type: 'bar',
+                marker: {color: ['#FF6384', '#36A2EB', '#FFCE56', '#4BC0C0']}
+            };
+
+            Plotly.newPlot('experienceChart', [trace], {
+                height: 300,
+                xaxis: {title: 'Уровень опыта'},
+                yaxis: {title: 'Количество вакансий'}
+            });
+        }
+
+        function renderGeographyChart(data) {
+            const trace = {
+                type: 'bar',
+                x: data.cities,
+                y: data.counts,
+                marker: {color: '#4BC0C0'}
+            };
+
+            Plotly.newPlot('geographyChart', [trace], {
+                height: 300,
+                xaxis: {title: 'Город'},
+                yaxis: {title: 'Количество вакансий'}
+            });
+        }
+
+        // Загрузка данных при открытии страницы
+        document.addEventListener('DOMContentLoaded', loadChartData);
+    </script>
+</body>
+</html>

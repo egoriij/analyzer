@@ -1,0 +1,38 @@
+<!-- parser_app/templates/parser_app/search.html -->
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Поиск вакансий</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 40px; }
+        .search-box { margin: 20px 0; padding: 20px; background: #f5f5f5; }
+        .vacancy { border: 1px solid #ddd; padding: 15px; margin: 10px 0; }
+    </style>
+</head>
+<body>
+    <h1>🔍 Поиск вакансий</h1>
+
+    <div class="search-box">
+        <form method="get">
+            <input type="text" name="q" value="{{ query }}" placeholder="Python, Django, SQL..." style="padding: 10px; width: 300px;">
+            <button type="submit" style="padding: 10px 20px;">Искать</button>
+        </form>
+    </div>
+
+    <p>Найдено: {{ total }} вакансий</p>
+
+    {% for vacancy in vacancies %}
+    <div class="vacancy">
+        <h3>{{ vacancy.title }}</h3>
+        <p><strong>Компания:</strong> {{ vacancy.company }}</p>
+        <p><strong>Город:</strong> {{ vacancy.city }}</p>
+        <p><strong>Опубликована:</strong> {{ vacancy.published_at|date:"d.m.Y" }}</p>
+        <a href="{{ vacancy.url }}" target="_blank">Открыть на HH.ru</a>
+    </div>
+    {% empty %}
+    <p>Вакансии не найдены. Попробуйте другой запрос.</p>
+    {% endfor %}
+
+    <p><a href="/">← На главную</a></p>
+</body>
+</html>

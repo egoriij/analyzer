@@ -1,0 +1,479 @@
+<!-- parser_app/templates/parser_app/all_analysis_fixed.html -->
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Сводный анализ всех вакансий</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { background: #f8f9fa; padding: 20px; }
+        .card { margin-bottom: 20px; box-shadow: 0 2px 4px rgba(0,0,0,.1); }
+        .stat-card { text-align: center; padding: 20px; border-radius: 10px; color: white; margin-bottom: 15px; }
+        .stat-card.total { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }
+        .stat-card.skills { background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%); }
+        .stat-card.cities { background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%); }
+        .skill-badge { display: inline-block; background: #6c757d; color: white; padding: 5px 10px; border-radius: 15px; margin: 3px; }
+        .skill-badge:hover { transform: scale(1.05); transition: transform 0.2s; }
+    </style>
+</head>
+<body>
+    <nav class="navbar navbar-expand-lg navbar-dark bg-primary mb-4">
+        <div class="container">
+            <a class="navbar-brand" href="{% url 'dashboard' %}">📊 Анализ вакансий HH.ru</a>
+            <span class="navbar-text">Сводный анализ</span>
+        </div>
+    </nav>
+
+    <div class="container">
+        <!-- Заголовок -->
+        <div class="card mb-4">
+            <div class="card-header bg-primary text-white">
+                <h1 class="h4 mb-0">📈 Сводный анализ всех данных</h1>
+            </div>
+            <div class="card-body">
+                <p class="mb-0">Анализ объединенных данных из всех доступных наборов в Redis кеше.</p>
+            </div>
+        </div>
+
+        <!-- Основные метрики -->
+        <div class="row mb-4">
+            <div class="col-md-3">
+                <div class="stat-card total">
+                    <h5>Всего вакансий</h5>
+                    <h2>{{ total_vacancies }}</h2>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="stat-card" style="background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);">
+                    <h5>Наборов данных</h5>
+                    <h2>{{ total_datasets }}</h2>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="stat-card skills">
+                    <h5>Уникальных навыков</h5>
+                    <h2>{{ skill_count }}</h2>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="stat-card cities">
+                    <h5>Городов</h5>
+                    <h2>{{ city_count }}</h2>
+                </div>
+            </div>
+        </div>
+
+        <!-- Графики -->
+        <div class="row">
+            <!-- График навыков -->
+            <div class="col-md-6">
+                <div class="card">
+                    <div class="card-header">
+                        <h5 class="mb-0">🔥 Топ-10 навыков</h5>
+                    </div>
+                    <div class="card-body">
+                        {% if analysis.top_skills %}
+                            <!-- Бейджи навыков -->
+                            <div class="mb-3">
+                                {% for skill, count in top_skills_items %}
+                                    <span class="skill-badge" data-skill="{{ skill }}" data-count="{{ count }}">
+                                        {{ skill }} <span class="badge bg-light text-dark">{{ count }}</span>
+                                    </span>
+                                {% endfor %}
+                            </div>
+                            <!-- График -->
+                            <div style="height: 300px;">
+                                <canvas id="skillsChart"></canvas>
+                            </div>
+                        {% else %}
+                            <p class="text-muted">Нет данных о навыках</p>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+
+            <!-- График уровней -->
+            <div class="col-md-6">
+                <div class="card">
+                    <div class="card-header">
+                        <h5 class="mb-0">📊 Распределение по уровням</h5>
+                    </div>
+                    <div class="card-body">
+                        {% if analysis.levels_distribution %}
+                            <div class="mb-3">
+                                {% for level, count in analysis.levels_distribution.items %}
+                                    <span class="badge {% if level == 'Junior' %}bg-success{% elif level == 'Middle' %}bg-warning{% elif level == 'Senior' %}bg-danger{% else %}bg-secondary{% endif %} mb-2 me-2" style="font-size: 1em; padding: 8px;">
+                                        {{ level }}: {{ count }}
+                                    </span>
+                                {% endfor %}
+                            </div>
+                            <div style="height: 300px;">
+                                <canvas id="levelsChart"></canvas>
+                            </div>
+                        {% else %}
+                            <p class="text-muted">Нет данных об уровнях</p>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Вторая строка графиков -->
+        <div class="row mt-4">
+            <!-- График городов -->
+            <div class="col-md-6">
+                <div class="card">
+                    <div class="card-header">
+                        <h5 class="mb-0">📍 Топ-8 городов</h5>
+                    </div>
+                    <div class="card-body">
+                        {% if analysis.top_cities %}
+                            <div class="mb-3">
+                                {% for city, count in top_cities_items %}
+                                    <span class="badge bg-info mb-1 me-1" style="font-size: 1em; padding: 8px;">
+                                        {{ city }} <span class="badge bg-light text-dark">{{ count }}</span>
+                                    </span>
+                                {% endfor %}
+                            </div>
+                            <div style="height: 250px;">
+                                <canvas id="citiesChart"></canvas>
+                            </div>
+                        {% else %}
+                            <p class="text-muted">Нет данных о городах</p>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+
+            <!-- График технологий -->
+            <div class="col-md-6">
+                <div class="card">
+                    <div class="card-header">
+                        <h5 class="mb-0">🧱 Топ-8 технологий</h5>
+                    </div>
+                    <div class="card-body">
+                        {% if analysis.top_stacks %}
+                            <div class="mb-3">
+                                {% for tech, count in top_stacks_items %}
+                                    <span class="badge bg-warning mb-1 me-1" style="font-size: 1em; padding: 8px;">
+                                        {{ tech }} <span class="badge bg-light text-dark">{{ count }}</span>
+                                    </span>
+                                {% endfor %}
+                            </div>
+                            <div style="height: 250px;">
+                                <canvas id="stacksChart"></canvas>
+                            </div>
+                        {% else %}
+                            <p class="text-muted">Нет данных о технологиях</p>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Кнопки -->
+        <div class="row mt-4">
+            <div class="col-12">
+                <div class="card">
+                    <div class="card-body text-center">
+                        <a href="{% url 'dashboard' %}" class="btn btn-primary">
+                            ← Назад к списку наборов
+                        </a>
+                        <button onclick="exportAnalysis()" class="btn btn-success ms-2">
+                            📥 Экспорт анализа
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // График навыков
+        {% if analysis.top_skills %}
+        const skillsCtx = document.getElementById('skillsChart');
+
+        // Подготавливаем данные
+        const skillData = [
+            {% for skill, count in top_skills_items %}
+            { skill: "{{ skill|escapejs }}", count: {{ count }} },
+            {% endfor %}
+        ];
+
+        // Берем топ-10
+        const topSkills = skillData.slice(0, 10);
+        const skillLabels = topSkills.map(item => item.skill);
+        const skillCounts = topSkills.map(item => item.count);
+
+        new Chart(skillsCtx, {
+            type: 'bar',
+            data: {
+                labels: skillLabels,
+                datasets: [{
+                    label: 'Количество упоминаний',
+                    data: skillCounts,
+                    backgroundColor: 'rgba(54, 162, 235, 0.7)',
+                    borderColor: 'rgba(54, 162, 235, 1)',
+                    borderWidth: 1
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: {
+                        display: true,
+                        position: 'top'
+                    },
+                    title: {
+                        display: true,
+                        text: 'Топ-10 навыков',
+                        font: {
+                            size: 16
+                        }
+                    }
+                },
+                scales: {
+                    y: {
+                        beginAtZero: true,
+                        title: {
+                            display: true,
+                            text: 'Количество вакансий'
+                        },
+                        ticks: {
+                            stepSize: 1,
+                            callback: function(value) {
+                                return Number.isInteger(value) ? value : '';
+                            }
+                        }
+                    },
+                    x: {
+                        ticks: {
+                            autoSkip: false,
+                            maxRotation: 45,
+                            minRotation: 45
+                        }
+                    }
+                }
+            }
+        });
+        {% endif %}
+
+        // График уровней
+        {% if analysis.levels_distribution %}
+        const levelsCtx = document.getElementById('levelsChart');
+
+        const levelData = [
+            {% for level, count in analysis.levels_distribution.items %}
+            { level: "{{ level|escapejs }}", count: {{ count }} },
+            {% endfor %}
+        ];
+
+        const levelLabels = levelData.map(item => item.level);
+        const levelValues = levelData.map(item => item.count);
+
+        new Chart(levelsCtx, {
+            type: 'pie',
+            data: {
+                labels: levelLabels,
+                datasets: [{
+                    data: levelValues,
+                    backgroundColor: [
+                        '#FF6384', '#36A2EB', '#FFCE56', '#4BC0C0',
+                        '#9966FF', '#FF9F40', '#8AC926', '#1982C4'
+                    ]
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: {
+                        position: 'right'
+                    },
+                    title: {
+                        display: true,
+                        text: 'Распределение по уровням',
+                        font: {
+                            size: 16
+                        }
+                    },
+                    tooltip: {
+                        callbacks: {
+                            label: function(context) {
+                                const total = context.dataset.data.reduce((a, b) => a + b, 0);
+                                const percentage = Math.round((context.raw / total) * 100);
+                                return `${context.label}: ${context.raw} (${percentage}%)`;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        {% endif %}
+
+        // График городов
+        {% if analysis.top_cities %}
+        const citiesCtx = document.getElementById('citiesChart');
+
+        const cityData = [
+            {% for city, count in top_cities_items %}
+            { city: "{{ city|escapejs }}", count: {{ count }} },
+            {% endfor %}
+        ];
+
+        const topCities = cityData.slice(0, 8);
+        const cityLabels = topCities.map(item => item.city);
+        const cityCounts = topCities.map(item => item.count);
+
+        new Chart(citiesCtx, {
+            type: 'bar',
+            data: {
+                labels: cityLabels,
+                datasets: [{
+                    label: 'Количество вакансий',
+                    data: cityCounts,
+                    backgroundColor: 'rgba(75, 192, 192, 0.7)',
+                    borderColor: 'rgba(75, 192, 192, 1)',
+                    borderWidth: 1
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: {
+                        display: true
+                    },
+                    title: {
+                        display: true,
+                        text: 'Топ-8 городов',
+                        font: {
+                            size: 16
+                        }
+                    }
+                },
+                scales: {
+                    y: {
+                        beginAtZero: true,
+                        ticks: {
+                            stepSize: 1
+                        }
+                    }
+                }
+            }
+        });
+        {% endif %}
+
+        // График технологий
+        {% if analysis.top_stacks %}
+        const stacksCtx = document.getElementById('stacksChart');
+
+        const stackData = [
+            {% for tech, count in top_stacks_items %}
+            { tech: "{{ tech|escapejs }}", count: {{ count }} },
+            {% endfor %}
+        ];
+
+        const topStacks = stackData.slice(0, 8);
+        const stackLabels = topStacks.map(item => item.tech);
+        const stackCounts = topStacks.map(item => item.count);
+
+        new Chart(stacksCtx, {
+            type: 'line',
+            data: {
+                labels: stackLabels,
+                datasets: [{
+                    label: 'Популярность',
+                    data: stackCounts,
+                    borderColor: 'rgba(255, 159, 64, 1)',
+                    backgroundColor: 'rgba(255, 159, 64, 0.2)',
+                    borderWidth: 2,
+                    fill: true,
+                    tension: 0.4
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: {
+                        display: true
+                    },
+                    title: {
+                        display: true,
+                        text: 'Топ-8 технологий',
+                        font: {
+                            size: 16
+                        }
+                    }
+                },
+                scales: {
+                    y: {
+                        beginAtZero: true,
+                        ticks: {
+                            stepSize: 1
+                        }
+                    }
+                }
+            }
+        });
+        {% endif %}
+
+        // Функция экспорта
+        function exportAnalysis() {
+            const analysisData = {
+                total_vacancies: {{ total_vacancies }},
+                total_datasets: {{ total_datasets }},
+                skill_count: {{ skill_count }},
+                city_count: {{ city_count }},
+                top_skills: [
+                    {% for skill, count in top_skills_items %}
+                    { skill: "{{ skill }}", count: {{ count }} },
+                    {% endfor %}
+                ],
+                levels_distribution: {
+                    {% for level, count in analysis.levels_distribution.items %}
+                    "{{ level }}": {{ count }},
+                    {% endfor %}
+                },
+                top_cities: [
+                    {% for city, count in top_cities_items %}
+                    { city: "{{ city }}", count: {{ count }} },
+                    {% endfor %}
+                ],
+                top_stacks: [
+                    {% for tech, count in top_stacks_items %}
+                    { technology: "{{ tech }}", count: {{ count }} },
+                    {% endfor %}
+                ],
+                generated_at: new Date().toISOString()
+            };
+
+            const jsonData = JSON.stringify(analysisData, null, 2);
+            const blob = new Blob([jsonData], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `analysis_${new Date().toISOString().split('T')[0]}.json`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+
+            alert('Анализ экспортирован в JSON файл!');
+        }
+
+        // Обработка кликов по навыкам
+        document.querySelectorAll('.skill-badge').forEach(badge => {
+            badge.addEventListener('click', function() {
+                const skill = this.getAttribute('data-skill');
+                const count = this.getAttribute('data-count');
+                alert(`Навык: ${skill}\nВстречается в: ${count} вакансиях`);
+            });
+        });
+    </script>
+</body>
+</html>

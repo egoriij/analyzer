@@ -1,0 +1,349 @@
+<!-- parser_app/templates/parser_app/all_analysis.html -->
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Сводный анализ всех вакансий</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { background: #f8f9fa; padding: 20px; }
+        .card { margin-bottom: 20px; box-shadow: 0 2px 4px rgba(0,0,0,.1); }
+        .card-header { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; }
+        .stat-card { text-align: center; padding: 20px; border-radius: 10px; color: white; margin-bottom: 15px; }
+        .stat-card.total { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }
+        .stat-card.skills { background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%); }
+        .stat-card.cities { background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%); }
+        .stat-card.datasets { background: linear-gradient(135deg, #43e97b 0%, #38f9d7 100%); }
+        .skill-badge { display: inline-block; background: #6c757d; color: white; padding: 5px 10px; border-radius: 15px; margin: 3px; }
+        .city-badge { display: inline-block; background: #0d6efd; color: white; padding: 5px 10px; border-radius: 15px; margin: 3px; }
+        .level-badge { display: inline-block; padding: 5px 12px; border-radius: 20px; font-size: 0.85rem; font-weight: 600; }
+        .level-badge.junior { background: #d4edda; color: #155724; }
+        .level-badge.middle { background: #fff3cd; color: #856404; }
+        .level-badge.senior { background: #f8d7da; color: #721c24; }
+    </style>
+</head>
+<body>
+    <nav class="navbar navbar-expand-lg navbar-dark bg-primary mb-4">
+        <div class="container">
+            <a class="navbar-brand" href="{% url 'dashboard' %}">📊 Анализ вакансий HH.ru</a>
+            <span class="navbar-text">
+                Сводный анализ
+            </span>
+        </div>
+    </nav>
+
+    <div class="container">
+        <!-- Заголовок -->
+        <div class="row mb-4">
+            <div class="col-12">
+                <div class="card">
+                    <div class="card-header">
+                        <h1 class="h4 mb-0">📈 Сводный анализ всех данных</h1>
+                    </div>
+                    <div class="card-body">
+                        <p class="mb-0">Анализ объединенных данных из всех доступных наборов в Redis кеше.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Основные метрики -->
+        <div class="row mb-4">
+            <div class="col-md-3">
+                <div class="stat-card total">
+                    <h5>Всего вакансий</h5>
+                    <h2>{{ total_vacancies }}</h2>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="stat-card datasets">
+                    <h5>Наборов данных</h5>
+                    <h2>{{ total_datasets }}</h2>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="stat-card skills">
+                    <h5>Уникальных навыков</h5>
+                    <h2>{{ analysis.top_skills|length }}</h2>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="stat-card cities">
+                    <h5>Городов</h5>
+                    <h2>{{ analysis.top_cities|length }}</h2>
+                </div>
+            </div>
+        </div>
+
+        <div class="row">
+            <!-- Левая колонка - навыки -->
+            <div class="col-md-6">
+                <div class="card">
+                    <div class="card-header">
+                        <h5 class="mb-0">🔥 Топ-20 навыков (сводно)</h5>
+                    </div>
+                    <div class="card-body">
+                        {% if analysis.top_skills %}
+                            <div class="mb-3">
+                                {% for skill, count in analysis.top_skills %}
+                                    <span class="skill-badge">
+                                        {{ skill }} <span class="badge bg-light text-dark">{{ count }}</span>
+                                    </span>
+                                {% endfor %}
+                            </div>
+                            <div class="chart-container">
+                                <canvas id="skillsChart" height="200"></canvas>
+                            </div>
+                        {% else %}
+                            <p class="text-muted">Нет данных о навыках</p>
+                        {% endif %}
+                    </div>
+                </div>
+
+                <div class="card mt-4">
+                    <div class="card-header">
+                        <h5 class="mb-0">🧱 Технологические стеки</h5>
+                    </div>
+                    <div class="card-body">
+                        {% if analysis.top_stacks %}
+                            <div class="mb-3">
+                                {% for stack, count in analysis.top_stacks %}
+                                    <span class="badge bg-info mb-1" style="font-size: 1em; padding: 8px;">
+                                        {{ stack }} <span class="badge bg-light text-dark">{{ count }}</span>
+                                    </span>
+                                {% endfor %}
+                            </div>
+                            <div class="chart-container">
+                                <canvas id="stacksChart" height="150"></canvas>
+                            </div>
+                        {% else %}
+                            <p class="text-muted">Нет данных о технологиях</p>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+
+            <!-- Правая колонка - распределения -->
+            <div class="col-md-6">
+                <div class="card">
+                    <div class="card-header">
+                        <h5 class="mb-0">📊 Распределение по уровням</h5>
+                    </div>
+                    <div class="card-body">
+                        {% if analysis.levels_distribution %}
+                            <div class="mb-3">
+                                {% for level, count in analysis.levels_distribution.items %}
+                                    <span class="level-badge {{ level|lower }} mb-2 d-inline-block">
+                                        {{ level }}: {{ count }}
+                                    </span>
+                                {% endfor %}
+                            </div>
+                            <div class="chart-container">
+                                <canvas id="levelsChart" height="200"></canvas>
+                            </div>
+                        {% else %}
+                            <p class="text-muted">Нет данных об уровнях</p>
+                        {% endif %}
+                    </div>
+                </div>
+
+                <div class="card mt-4">
+                    <div class="card-header">
+                        <h5 class="mb-0">📍 Топ-10 городов</h5>
+                    </div>
+                    <div class="card-body">
+                        {% if analysis.top_cities %}
+                            <div class="mb-3">
+                                {% for city, count in analysis.top_cities %}
+                                    <span class="city-badge">
+                                        {{ city }} <span class="badge bg-light text-dark">{{ count }}</span>
+                                    </span>
+                                {% endfor %}
+                            </div>
+                            <div class="chart-container">
+                                <canvas id="citiesChart" height="150"></canvas>
+                            </div>
+                        {% else %}
+                            <p class="text-muted">Нет данных о городах</p>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Кнопки действий -->
+        <div class="row mt-4">
+            <div class="col-12">
+                <div class="card">
+                    <div class="card-body text-center">
+                        <a href="{% url 'dashboard' %}" class="btn btn-primary">
+                            ← Назад к списку наборов
+                        </a>
+                        <button onclick="exportAnalysis()" class="btn btn-success">
+                            📥 Экспорт анализа
+                        </button>
+                        <button onclick="clearAllCache()" class="btn btn-danger">
+                            🗑️ Очистить весь кеш
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // График навыков
+        {% if analysis.top_skills %}
+        const skillsCtx = document.getElementById('skillsChart').getContext('2d');
+        const topSkills = {{ analysis.top_skills|safe }};
+        const skillLabels = topSkills.slice(0, 10).map(item => item[0]);
+        const skillData = topSkills.slice(0, 10).map(item => item[1]);
+
+        new Chart(skillsCtx, {
+            type: 'bar',
+            data: {
+                labels: skillLabels,
+                datasets: [{
+                    label: 'Количество упоминаний',
+                    data: skillData,
+                    backgroundColor: 'rgba(54, 162, 235, 0.7)',
+                    borderColor: 'rgba(54, 162, 235, 1)',
+                    borderWidth: 1
+                }]
+            },
+            options: {
+                responsive: true,
+                plugins: {
+                    title: {
+                        display: true,
+                        text: 'Топ-10 навыков'
+                    }
+                }
+            }
+        });
+        {% endif %}
+
+        // График уровней
+        {% if analysis.levels_distribution %}
+        const levelsCtx = document.getElementById('levelsChart').getContext('2d');
+        const levelsData = {{ analysis.levels_distribution|safe }};
+        const levelLabels = Object.keys(levelsData);
+        const levelValues = Object.values(levelsData);
+
+        new Chart(levelsCtx, {
+            type: 'doughnut',
+            data: {
+                labels: levelLabels,
+                datasets: [{
+                    data: levelValues,
+                    backgroundColor: ['#FF6384', '#36A2EB', '#FFCE56', '#4BC0C0', '#9966FF']
+                }]
+            },
+            options: {
+                responsive: true,
+                plugins: {
+                    legend: {
+                        position: 'right'
+                    }
+                }
+            }
+        });
+        {% endif %}
+
+        // График городов
+        {% if analysis.top_cities %}
+        const citiesCtx = document.getElementById('citiesChart').getContext('2d');
+        const topCities = {{ analysis.top_cities|safe }};
+        const cityLabels = topCities.slice(0, 8).map(item => item[0]);
+        const cityData = topCities.slice(0, 8).map(item => item[1]);
+
+        new Chart(citiesCtx, {
+            type: 'bar',
+            data: {
+                labels: cityLabels,
+                datasets: [{
+                    label: 'Вакансий',
+                    data: cityData,
+                    backgroundColor: 'rgba(75, 192, 192, 0.7)'
+                }]
+            },
+            options: {
+                responsive: true,
+                plugins: {
+                    title: {
+                        display: true,
+                        text: 'Топ-8 городов'
+                    }
+                }
+            }
+        });
+        {% endif %}
+
+        // График технологий
+        {% if analysis.top_stacks %}
+        const stacksCtx = document.getElementById('stacksChart').getContext('2d');
+        const topStacks = {{ analysis.top_stacks|safe }};
+        const stackLabels = topStacks.slice(0, 8).map(item => item[0]);
+        const stackData = topStacks.slice(0, 8).map(item => item[1]);
+
+        new Chart(stacksCtx, {
+            type: 'line',
+            data: {
+                labels: stackLabels,
+                datasets: [{
+                    label: 'Популярность',
+                    data: stackData,
+                    borderColor: 'rgba(255, 159, 64, 1)',
+                    backgroundColor: 'rgba(255, 159, 64, 0.2)',
+                    fill: true
+                }]
+            },
+            options: {
+                responsive: true,
+                plugins: {
+                    title: {
+                        display: true,
+                        text: 'Топ-8 технологий'
+                    }
+                }
+            }
+        });
+        {% endif %}
+
+        // Функции
+        function exportAnalysis() {
+            const data = {
+                total_vacancies: {{ total_vacancies }},
+                total_datasets: {{ total_datasets }},
+                analysis: JSON.parse('{{ analysis|escapejs|safe }}')
+            };
+
+            const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `сводный_анализ_${new Date().toISOString().split('T')[0]}.json`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+
+        function clearAllCache() {
+            if (confirm('Вы уверены, что хотите очистить весь кеш? Все данные будут удалены.')) {
+                fetch('/parser/clear-cache/')
+                    .then(response => response.json())
+                    .then(data => {
+                        alert(data.message);
+                        window.location.href = "{% url 'dashboard' %}";
+                    })
+                    .catch(error => {
+                        alert('Ошибка при очистке кеша: ' + error);
+                    });
+            }
+        }
+    </script>
+</body>
+</html>

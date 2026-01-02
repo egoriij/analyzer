@@ -1,0 +1,247 @@
+<!-- parser_app/templates/parser_app/analysis.html -->
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Анализ вакансий</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { background: #f8f9fa; }
+        .metric-card {
+            background: white;
+            border-radius: 10px;
+            padding: 20px;
+            text-align: center;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            margin-bottom: 20px;
+        }
+        .metric-value {
+            font-size: 2.5rem;
+            font-weight: bold;
+            color: #4361ee;
+        }
+        .skill-tag {
+            display: inline-block;
+            background: #e9ecef;
+            color: #495057;
+            padding: 4px 10px;
+            border-radius: 15px;
+            margin: 2px;
+            font-size: 0.85rem;
+        }
+        .level-badge {
+            display: inline-block;
+            padding: 5px 12px;
+            border-radius: 20px;
+            font-size: 0.85rem;
+            font-weight: 600;
+        }
+        .level-badge.junior { background: #d4edda; color: #155724; }
+        .level-badge.middle { background: #fff3cd; color: #856404; }
+        .level-badge.senior { background: #f8d7da; color: #721c24; }
+        .vacancy-card {
+            border-left: 4px solid #4361ee;
+            padding-left: 15px;
+            margin-bottom: 15px;
+            background: white;
+            padding: 15px;
+            border-radius: 8px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+        }
+    </style>
+</head>
+<body>
+    <nav class="navbar navbar-expand-lg navbar-dark bg-primary mb-4">
+        <div class="container">
+            <a class="navbar-brand" href="{% url 'dashboard' %}">📊 Анализ вакансий</a>
+            <span class="navbar-text">
+                {{ total_vacancies }} вакансий
+            </span>
+        </div>
+    </nav>
+
+    <div class="container">
+        <!-- Ключ кеша -->
+        <div class="alert alert-info">
+            <strong>Ключ кеша:</strong> <code>{{ cache_key|truncatechars:50 }}</code>
+            <a href="{% url 'dashboard' %}" class="float-end btn btn-sm btn-outline-info">← Назад</a>
+        </div>
+
+        <!-- Статистика -->
+        <div class="row mb-4">
+            <div class="col-md-3">
+                <div class="metric-card">
+                    <div class="metric-value">{{ total_vacancies }}</div>
+                    <div class="text-muted">Всего вакансий</div>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="metric-card">
+                    <div class="metric-value">{{ analysis.top_skills|length }}</div>
+                    <div class="text-muted">Уникальных навыков</div>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="metric-card">
+                    <div class="metric-value">{{ analysis.top_cities|length }}</div>
+                    <div class="text-muted">Городов</div>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="metric-card">
+                    <div class="metric-value">{{ analysis.last_updated|slice:"11:16" }}</div>
+                    <div class="text-muted">Обновлено</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Графики -->
+        <div class="row mb-4">
+            <div class="col-md-6">
+                <div class="card">
+                    <div class="card-header">📊 Распределение по уровням</div>
+                    <div class="card-body">
+                        <canvas id="levelsChart" height="200"></canvas>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-6">
+                <div class="card">
+                    <div class="card-header">📍 Топ городов</div>
+                    <div class="card-body">
+                        <canvas id="citiesChart" height="200"></canvas>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Топ навыков -->
+        <div class="card mb-4">
+            <div class="card-header">🔥 Топ-15 навыков</div>
+            <div class="card-body">
+                {% if analysis.top_skills %}
+                    {% for skill, count in analysis.top_skills.items|slice:":15" %}
+                        <span class="skill-tag">
+                            {{ skill }} <span class="badge bg-secondary">{{ count }}</span>
+                        </span>
+                    {% endfor %}
+                {% else %}
+                    <p class="text-muted">Нет данных о навыках</p>
+                {% endif %}
+            </div>
+        </div>
+
+        <!-- Топ технологий -->
+        <div class="card mb-4">
+            <div class="card-header">🧱 Технологический стек</div>
+            <div class="card-body">
+                {% if analysis.top_stacks %}
+                    {% for stack, count in analysis.top_stacks.items|slice:":10" %}
+                        <span class="badge bg-info mb-2 me-1" style="padding: 8px;">
+                            {{ stack }} <span class="badge bg-light text-dark">{{ count }}</span>
+                        </span>
+                    {% endfor %}
+                {% else %}
+                    <p class="text-muted">Нет данных о технологиях</p>
+                {% endif %}
+            </div>
+        </div>
+
+        <!-- Примеры вакансий -->
+        <div class="card">
+            <div class="card-header">📋 Примеры вакансий (первые 10)</div>
+            <div class="card-body">
+                {% for vacancy in vacancies|slice:":10" %}
+                    <div class="vacancy-card">
+                        <h6 class="mb-2">{{ vacancy.title }}</h6>
+                        <p class="mb-1 small">
+                            <strong>Компания:</strong> {{ vacancy.company }}<br>
+                            <strong>Город:</strong> {{ vacancy.city }}<br>
+                            <strong>Зарплата:</strong> {{ vacancy.salary|default:"Не указана" }}<br>
+                            <strong>Уровень:</strong>
+                            <span class="level-badge {{ vacancy.experience_level|lower|default:'unknown' }}">
+                                {{ vacancy.experience_level|default:"Не указан" }}
+                            </span>
+                        </p>
+                        {% if vacancy.skills %}
+                            <p class="mb-0 small">
+                                <strong>Навыки:</strong>
+                                {% for skill in vacancy.skills|slice:":5" %}
+                                    <span class="skill-tag">{{ skill }}</span>
+                                {% endfor %}
+                                {% if vacancy.skills|length > 5 %}
+                                    <span class="text-muted">+{{ vacancy.skills|length|add:"-5" }} еще</span>
+                                {% endif %}
+                            </p>
+                        {% endif %}
+                    </div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // График уровней
+        {% if analysis.levels_distribution %}
+        const levelsCtx = document.getElementById('levelsChart').getContext('2d');
+        const levelsData = {{ analysis.levels_distribution|safe }};
+
+        const levelLabels = Object.keys(levelsData);
+        const levelValues = Object.values(levelsData);
+
+        new Chart(levelsCtx, {
+            type: 'doughnut',
+            data: {
+                labels: levelLabels,
+                datasets: [{
+                    data: levelValues,
+                    backgroundColor: ['#FF6384', '#36A2EB', '#FFCE56', '#4BC0C0', '#9966FF']
+                }]
+            },
+            options: {
+                responsive: true,
+                plugins: {
+                    legend: {
+                        position: 'right'
+                    }
+                }
+            }
+        });
+        {% endif %}
+
+        // График городов
+        {% if analysis.top_cities %}
+        const citiesCtx = document.getElementById('citiesChart').getContext('2d');
+        const citiesData = {{ analysis.top_cities|safe }};
+
+        const cityLabels = Object.keys(citiesData).slice(0, 8);
+        const cityValues = Object.values(citiesData).slice(0, 8);
+
+        new Chart(citiesCtx, {
+            type: 'bar',
+            data: {
+                labels: cityLabels,
+                datasets: [{
+                    label: 'Количество вакансий',
+                    data: cityValues,
+                    backgroundColor: 'rgba(54, 162, 235, 0.7)'
+                }]
+            },
+            options: {
+                responsive: true,
+                scales: {
+                    y: {
+                        beginAtZero: true,
+                        ticks: {
+                            stepSize: 1
+                        }
+                    }
+                }
+            }
+        });
+        {% endif %}
+    </script>
+</body>
+</html>

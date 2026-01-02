@@ -1,0 +1,531 @@
+# parser_app/management/commands/parse_hh.py
+import os
+import sys
+import django
+from django.core.management.base import BaseCommand
+
+# Настраиваем Django
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'it_analyzer.settings')
+django.setup()
+
+import requests
+import json
+from datetime import datetime, timedelta
+import time
+import re
+from typing import Dict, List, Optional, Any
+
+# Импорт модулей проекта
+try:
+    from parser_app.models import Vacancy
+    from parser_app.parsers.hh_parser import HHParser, get_hh_parser
+    from parser_app.firebase_manager import get_firebase_manager, is_firebase_available
+    from parser_app.redis_cache import SimpleRedisCache
+
+    HAS_DEPENDENCIES = True
+except ImportError as e:
+    print(f"⚠️  Некоторые зависимости недоступны: {e}")
+    HAS_DEPENDENCIES = False
+    Vacancy = None
+    HHParser = None
+
+
+class Command(BaseCommand):
+    help = 'Парсинг вакансий с HH.ru с поддержкой Redis, Django БД и Firebase'
+
+    def add_arguments(self, parser):
+        # Основные параметры
+        parser.add_argument(
+            '--queries',
+            type=str,
+            default='Python',
+            help='Поисковые запросы через запятую (Python,Django,JavaScript)'
+        )
+        parser.add_argument(
+            '--limit',
+            type=int,
+            default=20,
+            help='Лимит вакансий для каждого запроса'
+        )
+        parser.add_argument(
+            '--days',
+            type=int,
+            default=30,
+            help='Поиск вакансий за последние N дней'
+        )
+
+        # Сохранение данных
+        parser.add_argument(
+            '--save-db',
+            action='store_true',
+            help='Сохранить вакансии в локальную базу данных Django'
+        )
+        parser.add_argument(
+            '--firebase',
+            action='store_true',
+            help='Экспортировать вакансии в Firebase'
+        )
+        parser.add_argument(
+            '--export-json',
+            type=str,
+            help='Экспортировать вакансии в JSON файл'
+        )
+
+        # Настройки парсера
+        parser.add_argument(
+            '--no-cache',
+            action='store_true',
+            help='Отключить кеширование Redis'
+        )
+
+        # Тестирование
+        parser.add_argument(
+            '--test',
+            action='store_true',
+            help='Только тест API без сохранения'
+        )
+        parser.add_argument(
+            '--test-firebase',
+            action='store_true',
+            help='Тест подключения к Firebase'
+        )
+
+        # Очистка
+        parser.add_argument(
+            '--clear-cache',
+            action='store_true',
+            help='Очистить кеш Redis перед началом'
+        )
+
+        # Дополнительные параметры
+        parser.add_argument(
+            '--area',
+            type=str,
+            default='moscow',
+            help='Регион поиска (moscow, spb, russia)'
+        )
+        parser.add_argument(
+            '--salary-only',
+            action='store_true',
+            help='Только вакансии с указанной зарплатой'
+        )
+
+        # Пакетная обработка
+        parser.add_argument(
+            '--batch-size',
+            type=int,
+            default=50,
+            help='Размер пакета для обработки вакансий'
+        )
+
+        # Анализ
+        parser.add_argument(
+            '--stats',
+            action='store_true',
+            help='Показать статистику после парсинга'
+        )
+
+    def handle(self, *args, **options):
+        self.stdout.write(self.style.HTTP_INFO("=" * 70))
+        self.stdout.write("🚀 ПАРСЕР HH.RU - ПОЛНАЯ ВЕРСИЯ")
+        self.stdout.write("📊 Redis | 🗄️ Django БД | 🔥 Firebase")
+        self.stdout.write("=" * 70)
+
+        # Проверка зависимостей
+        if not HAS_DEPENDENCIES:
+            self.stdout.write(self.style.WARNING("⚠️  Некоторые зависимости не установлены"))
+            self.stdout.write("Установите: pip install redis firebase-admin")
+            self._run_simple_parser(options)
+            return
+
+        # Статистика выполнения
+        stats = {
+            'start_time': time.time(),
+            'total_vacancies_found': 0,
+            'vacancies_processed': 0,
+            'vacancies_saved_db': 0,
+            'vacancies_exported_firebase': 0,
+            'errors': 0
+        }
+
+        # Очистка кеша если нужно
+        if options['clear_cache']:
+            self.stdout.write("\n🧹 Очистка Redis кеша...")
+            try:
+                cache = SimpleRedisCache()
+                count = cache.clear()
+                self.stdout.write(self.style.SUCCESS(f"✅ Очищено ключей: {count}"))
+            except Exception as e:
+                self.stdout.write(self.style.WARNING(f"⚠️  Не удалось очистить кеш: {e}"))
+
+        # Тест Firebase
+        if options['test_firebase']:
+            self._test_firebase()
+            return
+
+        # Тест API
+        if options['test']:
+            self._test_api(options)
+            return
+
+        # Основной парсинг
+        self.stdout.write(f"\n⚙️  Настройки:")
+        self.stdout.write(f"   Запросы: {options['queries']}")
+        self.stdout.write(f"   Лимит: {options['limit']} вакансий на запрос")
+        self.stdout.write(f"   Период: {options['days']} дней")
+        self.stdout.write(f"   Регион: {options['area']}")
+        self.stdout.write(f"   Сохранение в БД: {'✅ ВКЛ' if options['save_db'] else '❌ ВЫКЛ'}")
+        self.stdout.write(f"   Firebase: {'✅ ВКЛ' if options['firebase'] else '❌ ВЫКЛ'}")
+
+        # Создаем парсер
+        use_cache = not options['no_cache']
+        parser = get_hh_parser(use_cache=use_cache)
+
+        # Получаем запросы
+        queries = [q.strip() for q in options['queries'].split(',')]
+
+        # Собираем все вакансии
+        all_vacancies_data = []
+
+        for query_idx, query in enumerate(queries, 1):
+            self.stdout.write(f"\n{'=' * 50}")
+            self.stdout.write(f"📋 Запрос {query_idx}/{len(queries)}: '{query}'")
+            self.stdout.write(f"{'=' * 50}")
+
+            try:
+                # Поиск вакансий через парсер
+                vacancies = parser.search_vacancies(
+                    search_text=query,
+                    period_days=options['days'],
+                    area=options['area'],
+                    per_page=options['limit'],
+                    only_with_salary=options['salary_only']
+                )
+
+                stats['total_vacancies_found'] += len(vacancies)
+                self.stdout.write(f"✅ Найдено: {len(vacancies)} вакансий")
+
+                # Обработка вакансий пакетами
+                batch_size = options['batch_size']
+
+                for i in range(0, len(vacancies), batch_size):
+                    batch = vacancies[i:i + batch_size]
+                    batch_processed = 0
+
+                    for vacancy in batch:
+                        try:
+                            # Парсинг вакансии
+                            parsed_vacancy = parser.parse_vacancy(vacancy)
+
+                            if parsed_vacancy:
+                                all_vacancies_data.append(parsed_vacancy)
+                                batch_processed += 1
+                                stats['vacancies_processed'] += 1
+
+                                # Сохранение в Django БД
+                                if options['save_db']:
+                                    saved = self._save_to_django_db(parsed_vacancy)
+                                    if saved:
+                                        stats['vacancies_saved_db'] += 1
+
+                                # Прогресс
+                                if batch_processed % 10 == 0:
+                                    self.stdout.write(f"   ⏳ Обработано: {len(all_vacancies_data)} вакансий")
+
+                        except Exception as e:
+                            stats['errors'] += 1
+                            self.stdout.write(self.style.WARNING(f"   ⚠️  Ошибка обработки: {str(e)[:50]}"))
+                            continue
+
+                    self.stdout.write(f"   ✅ Обработан пакет: {batch_processed} вакансий")
+
+                    # Небольшая задержка между пакетами
+                    if i + batch_size < len(vacancies):
+                        time.sleep(0.5)
+
+                self.stdout.write(f"📈 Всего обработано для '{query}': {len([v for v in all_vacancies_data])}")
+
+            except Exception as e:
+                stats['errors'] += 1
+                self.stdout.write(self.style.ERROR(f"❌ Ошибка при обработке запроса '{query}': {e}"))
+                continue
+
+        # Экспорт в Firebase
+        if options['firebase'] and all_vacancies_data:
+            self._export_to_firebase(all_vacancies_data, stats)
+
+        # Экспорт в JSON файл
+        if options['export_json'] and all_vacancies_data:
+            self._export_to_json(all_vacancies_data, options['export_json'])
+
+        # Показ статистики
+        stats['end_time'] = time.time()
+        stats['total_time'] = stats['end_time'] - stats['start_time']
+
+        self._show_stats(stats, options)
+
+    def _save_to_django_db(self, vacancy_data: Dict) -> bool:
+        """Сохранение вакансии в Django БД"""
+        try:
+            # Проверяем существование
+            existing = Vacancy.objects.filter(
+                external_id=vacancy_data.get('external_id')
+            ).first()
+
+            if existing:
+                # Обновляем существующую
+                for key, value in vacancy_data.items():
+                    if hasattr(existing, key) and value is not None:
+                        setattr(existing, key, value)
+
+                existing.save()
+                return True
+            else:
+                # Создаем новую
+                Vacancy.objects.create(**vacancy_data)
+                return True
+
+        except Exception as e:
+            self.stdout.write(self.style.WARNING(f"   ⚠️  Ошибка сохранения в БД: {e}"))
+            return False
+
+    def _export_to_firebase(self, vacancies_data: List[Dict], stats: Dict):
+        """Экспорт вакансий в Firebase"""
+        self.stdout.write(f"\n🔥 Экспорт в Firebase")
+        self.stdout.write(f"{'-' * 50}")
+
+        if not is_firebase_available():
+            self.stdout.write(self.style.ERROR("❌ Firebase не доступен!"))
+            self.stdout.write("1. Создайте файл firebase-credentials.json в корне проекта")
+            self.stdout.write("2. Добавьте Firebase SDK в настройки")
+            return
+
+        firebase_manager = get_firebase_manager()
+
+        exported = 0
+        for vacancy in vacancies_data:
+            try:
+                doc_id = firebase_manager.save_vacancy(vacancy)
+                if doc_id:
+                    exported += 1
+
+                    if exported % 10 == 0:
+                        self.stdout.write(f"   📦 Экспортировано: {exported}")
+
+            except Exception as e:
+                stats['errors'] += 1
+                self.stdout.write(self.style.WARNING(f"   ⚠️  Ошибка экспорта в Firebase: {str(e)[:50]}"))
+
+        stats['vacancies_exported_firebase'] = exported
+        self.stdout.write(self.style.SUCCESS(f"✅ Экспортировано в Firebase: {exported} вакансий"))
+
+    def _export_to_json(self, vacancies_data: List[Dict], filename: str):
+        """Экспорт вакансий в JSON файл"""
+        self.stdout.write(f"\n💾 Экспорт в JSON файл: {filename}")
+
+        try:
+            # Упрощаем данные для экспорта
+            export_data = []
+            for vacancy in vacancies_data:
+                simple_vacancy = {
+                    'title': vacancy.get('title'),
+                    'company': vacancy.get('company'),
+                    'salary': {
+                        'from': vacancy.get('salary_from'),
+                        'to': vacancy.get('salary_to'),
+                        'currency': vacancy.get('salary_currency')
+                    },
+                    'city': vacancy.get('city'),
+                    'skills': vacancy.get('key_skills', []),
+                    'experience': vacancy.get('experience'),
+                    'url': vacancy.get('url'),
+                    'published_at': vacancy.get('published_at').isoformat() if vacancy.get('published_at') else None,
+                    'source': vacancy.get('source', 'hh')
+                }
+                export_data.append(simple_vacancy)
+
+            with open(filename, 'w', encoding='utf-8') as f:
+                json.dump(export_data, f, indent=2, ensure_ascii=False, default=str)
+
+            self.stdout.write(self.style.SUCCESS(f"✅ Экспортировано {len(export_data)} вакансий в {filename}"))
+
+        except Exception as e:
+            self.stdout.write(self.style.ERROR(f"❌ Ошибка экспорта в JSON: {e}"))
+
+    def _test_firebase(self):
+        """Тест подключения к Firebase"""
+        self.stdout.write("\n🔥 Тестирование Firebase...")
+
+        if not is_firebase_available():
+            self.stdout.write(self.style.ERROR("❌ Firebase не доступен!"))
+            return
+
+        firebase_manager = get_firebase_manager()
+
+        if firebase_manager.is_connected():
+            self.stdout.write(self.style.SUCCESS("✅ Firebase подключен"))
+
+            # Тест записи
+            test_data = {
+                'test': True,
+                'title': 'Тестовая вакансия',
+                'company': 'Тестовая компания',
+                'message': 'Тест из парсера HH.ru',
+                'timestamp': datetime.now().isoformat()
+            }
+
+            doc_id = firebase_manager.save_vacancy(test_data)
+            if doc_id:
+                self.stdout.write(self.style.SUCCESS(f"✅ Тестовая запись создана: {doc_id}"))
+
+                # Получение данных
+                vacancies = firebase_manager.get_vacancies(limit=3)
+                if vacancies:
+                    self.stdout.write(f"📋 Найдено вакансий в Firebase: {len(vacancies)}")
+        else:
+            self.stdout.write(self.style.ERROR("❌ Firebase не подключен"))
+
+    def _test_api(self, options):
+        """Тестовый режим - проверка API"""
+        self.stdout.write("\n🧪 ТЕСТ РЕЖИМ - проверка API HH.ru")
+        self.stdout.write(f"{'-' * 50}")
+
+        # Простой тест без зависимостей
+        queries = [q.strip() for q in options['queries'].split(',')]
+
+        for query in queries:
+            self.stdout.write(f"\n🔍 Тест запроса: '{query}'")
+
+            try:
+                response = requests.get(
+                    'https://api.hh.ru/vacancies',
+                    params={
+                        'text': query,
+                        'area': 1,  # Москва
+                        'per_page': min(3, options['limit']),
+                        'page': 0
+                    },
+                    headers={'User-Agent': 'IT-Vacancy-Parser/1.0'},
+                    timeout=10
+                )
+
+                if response.status_code == 200:
+                    data = response.json()
+                    self.stdout.write(self.style.SUCCESS(f"✅ API работает! Найдено: {data['found']} вакансий"))
+
+                    for i, item in enumerate(data['items'][:3], 1):
+                        title = item.get('name', 'Без названия')[:50]
+                        company = item.get('employer', {}).get('name', 'Не указано')
+                        salary = item.get('salary', {})
+
+                        salary_str = ""
+                        if salary:
+                            if salary.get('from'):
+                                salary_str += f"от {salary['from']} "
+                            if salary.get('to'):
+                                salary_str += f"до {salary['to']} "
+                            if salary.get('currency'):
+                                salary_str += salary['currency']
+
+                        self.stdout.write(f"{i}. {title}")
+                        self.stdout.write(f"   🏢 {company}")
+                        if salary_str:
+                            self.stdout.write(f"   💰 {salary_str}")
+
+                        skills = item.get('key_skills', [])
+                        if skills:
+                            skill_names = [skill.get('name', '') for skill in skills[:3]]
+                            self.stdout.write(f"   🛠️  Навыки: {', '.join(skill_names)}")
+                else:
+                    self.stdout.write(self.style.ERROR(f"❌ Ошибка API: {response.status_code}"))
+
+            except Exception as e:
+                self.stdout.write(self.style.ERROR(f"❌ Ошибка: {e}"))
+
+        self.stdout.write(f"\n{'=' * 50}")
+        self.stdout.write(self.style.SUCCESS("✅ ТЕСТИРОВАНИЕ ЗАВЕРШЕНО"))
+
+    def _run_simple_parser(self, options):
+        """Упрощенный парсинг без зависимостей"""
+        self.stdout.write("\n⚠️  Запуск упрощенного парсера...")
+
+        queries = [q.strip() for q in options['queries'].split(',')]
+
+        for query in queries:
+            self.stdout.write(f"\n🔍 Поиск: '{query}'")
+
+            try:
+                response = requests.get(
+                    'https://api.hh.ru/vacancies',
+                    params={
+                        'text': query,
+                        'area': 1,
+                        'per_page': min(5, options['limit'])
+                    },
+                    headers={'User-Agent': 'Simple-Parser/1.0'},
+                    timeout=10
+                )
+
+                if response.status_code == 200:
+                    data = response.json()
+                    self.stdout.write(f"✅ Найдено: {len(data.get('items', []))} вакансий")
+
+                    for item in data.get('items', [])[:3]:
+                        title = item.get('name', '')[:60]
+                        company = item.get('employer', {}).get('name', '')
+                        self.stdout.write(f"  • {title} - {company}")
+                else:
+                    self.stdout.write(f"❌ Ошибка: {response.status_code}")
+
+            except Exception as e:
+                self.stdout.write(f"❌ Ошибка: {e}")
+
+    def _show_stats(self, stats: Dict, options):
+        """Показать статистику выполнения"""
+        self.stdout.write(f"\n{'=' * 70}")
+        self.stdout.write("📊 СТАТИСТИКА ВЫПОЛНЕНИЯ")
+        self.stdout.write(f"{'=' * 70}")
+
+        self.stdout.write(f"⏱️  Общее время: {stats['total_time']:.1f} сек")
+        self.stdout.write(f"🔍 Найдено вакансий: {stats['total_vacancies_found']}")
+        self.stdout.write(f"🛠️  Обработано: {stats['vacancies_processed']}")
+
+        if options['save_db']:
+            self.stdout.write(f"💾 Сохранено в БД: {stats['vacancies_saved_db']}")
+            self.stdout.write(f"🗄️  Всего в базе: {Vacancy.objects.count() if Vacancy else 'N/A'}")
+
+        if options['firebase']:
+            self.stdout.write(f"🔥 Экспортировано в Firebase: {stats['vacancies_exported_firebase']}")
+
+        self.stdout.write(f"⚠️  Ошибок: {stats['errors']}")
+
+        # Сохранение статистики в файл
+        try:
+            stats_file = f"parsing_stats_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+            with open(stats_file, 'w', encoding='utf-8') as f:
+                json.dump(stats, f, indent=2, default=str, ensure_ascii=False)
+            self.stdout.write(f"\n📝 Статистика сохранена в: {stats_file}")
+        except Exception as e:
+            self.stdout.write(self.style.WARNING(f"\n⚠️  Не удалось сохранить статистику: {e}"))
+
+        self.stdout.write(f"\n{'=' * 70}")
+        self.stdout.write(self.style.SUCCESS("🎉 ПАРСИНГ ЗАВЕРШЕН УСПЕШНО!"))
+        self.stdout.write(f"{'=' * 70}")
+
+
+# Упрощенная функция для быстрого запуска
+def quick_parse(query="Python", limit=10, save_db=True):
+    """Быстрый запуск парсинга"""
+    from django.core.management import call_command
+
+    args = ['parse_hh', f'--queries={query}', f'--limit={limit}']
+
+    if save_db:
+        args.append('--save-db')
+
+    call_command(*args)
+
+
+if __name__ == "__main__":
+    # Пример использования напрямую
+    print("Запустите через Django: python manage.py parse_hh")
